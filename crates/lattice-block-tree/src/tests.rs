@@ -551,7 +551,32 @@ fn indexed_live_grafts_and_recovery_match_adjacency() {
             next = preferred(tree, tree.children(&h));
             path.push(h);
         }
-        assert_eq!(tree.canonical_path(), path);
+        assert_eq!(tree.canonical_path(), &imbl::Vector::from(path.clone()));
+        for h in names {
+            // Walk back to genesis, the long way round.
+            let (mut at, mut executed, mut first) = (Some(h.clone()), true, None);
+            while let Some(b) = at.and_then(|h| tree.consensus_block(&h)) {
+                executed &= tree.is_executed(&b.block_hash) && routed(tree, &b.block_hash);
+                if b.block_height == 1 {
+                    first = Some(b.block_hash);
+                }
+                at = b.parent_block_hash;
+            }
+            assert_eq!(tree.has_executed_ancestry(h), executed && routed(tree, h));
+            if routed(tree, h) {
+                assert_eq!(
+                    tree.difficulty_anchor(h).map(|a| a.timestamp),
+                    first.map(|h| tree.header_snapshot(&h).unwrap().timestamp)
+                );
+            }
+        }
+        assert_eq!(
+            tree.executed_prefix(),
+            path.iter()
+                .take_while(|h| tree.has_executed_ancestry(h))
+                .last()
+                .map(String::as_str)
+        );
     }
     let mut tree = ChainTree::empty(context("g"));
     let mut batches = vec![batch("g", None, 0, 1, true)];
@@ -602,6 +627,17 @@ fn indexed_live_grafts_and_recovery_match_adjacency() {
         tree.apply_staged(&b).unwrap();
         batches.push(b);
         check(&tree, &hashes);
+    }
+    // Executed out of order: descendants wait for the gap below them to fill.
+    for h in (0..96).map(|h| (h * 55 + 31) % 96) {
+        if ![10, 40, 65].contains(&h) {
+            let b = BlockImportBatch::validation(cid(&names[h]));
+            tree.apply_staged(&b).unwrap();
+            batches.push(b);
+            if h % 8 == 0 {
+                check(&tree, &hashes);
+            }
+        }
     }
     for shift in [0, 1, 27, 83] {
         let mut reordered = batches.clone();

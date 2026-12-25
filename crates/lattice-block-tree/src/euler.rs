@@ -1,6 +1,7 @@
 //! Insert-only AVL Euler sequence, following pinned Swift EulerWorkIndex.
 //! Work lives in the block table; OPEN reads it, CLOSE contributes zero.
 //! BigUint keeps all sums exact (including beyond Swift's 320-bit fast path).
+use imbl::Vector;
 use num_bigint::BigUint;
 use std::collections::BTreeSet;
 const NONE: usize = usize::MAX;
@@ -41,13 +42,13 @@ impl Default for Node {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EulerWorkIndex {
-    nodes: Vec<Node>,
+    nodes: Vector<Node>,
     root: usize,
 }
 impl Default for EulerWorkIndex {
     fn default() -> Self {
         Self {
-            nodes: vec![],
+            nodes: Vector::new(),
             root: NONE,
         }
     }
@@ -66,18 +67,18 @@ impl EulerWorkIndex {
             .checked_mul(2)
             .and_then(|n| n.checked_add(2))
             .expect("Euler handle overflow");
-        if self.nodes.len() < len {
-            self.nodes.resize_with(len, Node::default);
+        while self.nodes.len() < len {
+            self.nodes.push_back(Node::default());
         }
     }
-    fn value(n: usize, work: &[BigUint]) -> BigUint {
+    fn value(n: usize, work: &Vector<BigUint>) -> BigUint {
         if n & 1 == 0 {
             work[n / 2].clone()
         } else {
             BigUint::default()
         }
     }
-    fn refresh(&mut self, n: usize, work: &[BigUint]) {
+    fn refresh(&mut self, n: usize, work: &Vector<BigUint>) {
         let (l, r) = (self.nodes[n].left, self.nodes[n].right);
         self.nodes[n].height = 1 + self.height(l).max(self.height(r));
         let mut sum = Self::value(n, work);
@@ -107,7 +108,7 @@ impl EulerWorkIndex {
             self.nodes[new].parent = parent;
         }
     }
-    fn rotate_left(&mut self, n: usize, work: &[BigUint]) {
+    fn rotate_left(&mut self, n: usize, work: &Vector<BigUint>) {
         let p = self.nodes[n].right;
         if p == NONE {
             return;
@@ -124,7 +125,7 @@ impl EulerWorkIndex {
         self.refresh(n, work);
         self.refresh(p, work);
     }
-    fn rotate_right(&mut self, n: usize, work: &[BigUint]) {
+    fn rotate_right(&mut self, n: usize, work: &Vector<BigUint>) {
         let p = self.nodes[n].left;
         if p == NONE {
             return;
@@ -141,7 +142,7 @@ impl EulerWorkIndex {
         self.refresh(n, work);
         self.refresh(p, work);
     }
-    fn rebalance(&mut self, mut n: usize, work: &[BigUint]) -> usize {
+    fn rebalance(&mut self, mut n: usize, work: &Vector<BigUint>) -> usize {
         let mut touched = 0;
         while n != NONE {
             self.refresh(n, work);
@@ -164,7 +165,7 @@ impl EulerWorkIndex {
         }
         touched
     }
-    fn insert_before(&mut self, n: usize, anchor: usize, work: &[BigUint]) -> usize {
+    fn insert_before(&mut self, n: usize, anchor: usize, work: &Vector<BigUint>) -> usize {
         self.nodes[n].height = 1;
         let host = if self.nodes[anchor].left == NONE {
             self.nodes[anchor].left = n;
@@ -178,7 +179,7 @@ impl EulerWorkIndex {
         self.refresh(n, work);
         self.rebalance(host, work)
     }
-    fn append(&mut self, n: usize, work: &[BigUint]) {
+    fn append(&mut self, n: usize, work: &Vector<BigUint>) {
         self.nodes[n].height = 1;
         if self.root == NONE {
             self.root = n;
@@ -191,7 +192,7 @@ impl EulerWorkIndex {
         self.refresh(n, work);
         self.rebalance(host, work);
     }
-    pub(crate) fn insert_root(&mut self, h: usize, work: &[BigUint]) -> bool {
+    pub(crate) fn insert_root(&mut self, h: usize, work: &Vector<BigUint>) -> bool {
         if h >= work.len()
             || h.checked_mul(2).and_then(|n| n.checked_add(2)).is_none()
             || self.contains(h)
@@ -207,7 +208,7 @@ impl EulerWorkIndex {
         &mut self,
         h: usize,
         parent: usize,
-        work: &[BigUint],
+        work: &Vector<BigUint>,
     ) -> Option<usize> {
         self.splice(&[Event::Open(h), Event::Close(h)], parent, work)
     }
@@ -217,7 +218,7 @@ impl EulerWorkIndex {
         &mut self,
         events: &[Event],
         parent: usize,
-        work: &[BigUint],
+        work: &Vector<BigUint>,
     ) -> Option<usize> {
         if !self.contains(parent) {
             return None;
@@ -259,7 +260,7 @@ impl EulerWorkIndex {
         }
         Some(touched)
     }
-    pub(crate) fn changed(&mut self, h: usize, work: &[BigUint]) -> Option<usize> {
+    pub(crate) fn changed(&mut self, h: usize, work: &Vector<BigUint>) -> Option<usize> {
         if !self.contains(h) {
             return None;
         }
@@ -272,14 +273,14 @@ impl EulerWorkIndex {
         }
         Some(touched)
     }
-    pub(crate) fn build(events: &[Event], work: &[BigUint]) -> Self {
+    pub(crate) fn build(events: &[Event], work: &Vector<BigUint>) -> Self {
         let mut index = Self::default();
         for &e in events {
             if let Event::Open(h) = e {
                 index.reserve(h);
             }
         }
-        fn build(index: &mut EulerWorkIndex, events: &[Event], work: &[BigUint]) -> usize {
+        fn build(index: &mut EulerWorkIndex, events: &[Event], work: &Vector<BigUint>) -> usize {
             if events.is_empty() {
                 return NONE;
             }
@@ -301,7 +302,7 @@ impl EulerWorkIndex {
         index.root = build(&mut index, events, work);
         index
     }
-    fn prefix(&self, n: usize, work: &[BigUint]) -> (BigUint, usize) {
+    fn prefix(&self, n: usize, work: &Vector<BigUint>) -> (BigUint, usize) {
         let mut sum = Self::value(n, work);
         let left = self.nodes[n].left;
         if left != NONE {
@@ -324,7 +325,11 @@ impl EulerWorkIndex {
         }
         (sum, visits)
     }
-    pub(crate) fn weight_visiting(&self, h: usize, work: &[BigUint]) -> Option<(BigUint, usize)> {
+    pub(crate) fn weight_visiting(
+        &self,
+        h: usize,
+        work: &Vector<BigUint>,
+    ) -> Option<(BigUint, usize)> {
         if !self.contains(h) {
             return None;
         }
@@ -335,7 +340,7 @@ impl EulerWorkIndex {
         }
         Some((through - before + &work[h], a + b))
     }
-    pub(crate) fn weight(&self, h: usize, work: &[BigUint]) -> Option<BigUint> {
+    pub(crate) fn weight(&self, h: usize, work: &Vector<BigUint>) -> Option<BigUint> {
         self.weight_visiting(h, work).map(|(sum, _)| sum)
     }
     fn precedes(&self, a: usize, b: usize) -> bool {
@@ -442,7 +447,7 @@ impl EulerWorkIndex {
         out
     }
     #[cfg(test)]
-    fn valid(&self, work: &[BigUint]) -> bool {
+    fn valid(&self, work: &Vector<BigUint>) -> bool {
         if self.root != NONE && self.nodes[self.root].parent != NONE {
             return false;
         }

@@ -1,7 +1,7 @@
 use super::*;
 #[test]
 fn rotations_splices_exact_sums_and_recovery() {
-    let mut work = vec![BigUint::from(1u8); 1001];
+    let mut work = Vector::from(vec![BigUint::from(1u8); 1001]);
     let mut index = EulerWorkIndex::default();
     assert!(index.insert_root(0, &work));
     for h in 1..1000 {
@@ -39,7 +39,7 @@ fn rotations_splices_exact_sums_and_recovery() {
 fn counters_follow_sequence_height_not_chain_depth() {
     let mut measurements = vec![];
     for depth in [200, 400, 800] {
-        let mut work = vec![BigUint::from(1u8); depth + 1];
+        let mut work = Vector::from(vec![BigUint::from(1u8); depth + 1]);
         let mut index = EulerWorkIndex::default();
         index.insert_root(0, &work);
         for h in 1..=depth {
@@ -64,7 +64,7 @@ fn unchanged_pinned_swift_differential() {
         fixture["sourceCommit"],
         "dda2d852429a27be6043599b63bde81530cd9514"
     );
-    let mut work = vec![BigUint::default(); 512];
+    let mut work = Vector::from(vec![BigUint::default(); 512]);
     let mut index = EulerWorkIndex::default();
     for (step, (row, want)) in fixture["rows"]
         .as_array()
@@ -159,7 +159,7 @@ fn unchanged_pinned_swift_differential() {
 
 #[test]
 fn out_of_domain_handles_fail_without_partial_mutation() {
-    let work = vec![BigUint::from(1u8); 2];
+    let work = Vector::from(vec![BigUint::from(1u8); 2]);
     let mut index = EulerWorkIndex::default();
     assert!(!index.insert_root(usize::MAX, &work));
     assert!(!index.insert_root(2, &work));

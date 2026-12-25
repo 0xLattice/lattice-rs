@@ -1,9 +1,13 @@
 use crate::euler::{EulerWorkIndex, Event};
 use crate::*;
+use imbl::{OrdMap, Vector};
 use lattice_pow::{Target, WorkSum};
 use lattice_primitives::{ChainRuntimeContext, UInt256};
 use num_bigint::BigUint;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RestoreError {
     #[error("corrupt consensus graph")]
@@ -82,6 +86,8 @@ struct Node {
     linked: bool,
     validated: bool,
     excluded: bool,
+    /// Executed from genesis: this block and every ancestor. Never retracted.
+    anchored: bool,
     handle: usize,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,15 +98,17 @@ struct Grind {
 }
 /// One source of truth for held facts, work locations and execution state.
 /// Weights are exact arbitrary-precision values; exclusion affects selection only.
+/// The collections share structure, so a clone to stage a turn on is cheap.
 #[derive(Debug, Clone)]
 pub struct ChainTree {
     context: Option<ChainRuntimeContext>,
-    blocks: BTreeMap<String, Node>,
-    children: BTreeMap<String, BTreeSet<String>>,
-    grinds: BTreeMap<String, Grind>,
-    direct_work: Vec<BigUint>,
+    blocks: OrdMap<String, Arc<Node>>,
+    children: OrdMap<String, BTreeSet<String>>,
+    grinds: OrdMap<String, Grind>,
+    direct_work: Vector<BigUint>,
     weights: EulerWorkIndex,
-    canonical: Vec<String>,
+    /// One block per height, from genesis.
+    canonical: Vector<String>,
     revision: u64,
     reserved: u64,
     replaying: bool,
@@ -238,12 +246,12 @@ impl ChainTree {
     fn new(context: Option<ChainRuntimeContext>) -> Self {
         Self {
             context,
-            blocks: BTreeMap::new(),
-            children: BTreeMap::new(),
-            grinds: BTreeMap::new(),
-            direct_work: vec![],
+            blocks: OrdMap::new(),
+            children: OrdMap::new(),
+            grinds: OrdMap::new(),
+            direct_work: Vector::new(),
             weights: EulerWorkIndex::default(),
-            canonical: vec![],
+            canonical: Vector::new(),
             revision: 0,
             reserved: 0,
             replaying: false,
@@ -260,7 +268,7 @@ impl ChainTree {
     pub fn canonical_tip(&self) -> &str {
         self.canonical.last().map(String::as_str).unwrap_or("")
     }
-    pub fn canonical_path(&self) -> &[String] {
+    pub fn canonical_path(&self) -> &Vector<String> {
         &self.canonical
     }
     pub fn contains(&self, hash: &str) -> bool {
@@ -452,17 +460,62 @@ impl ChainTree {
         }
         path
     }
+    pub fn is_canonical(&self, hash: &str) -> bool {
+        self.height(hash)
+            .and_then(|height| self.canonical.get(height as usize))
+            .is_some_and(|h| h == hash)
+    }
+    fn selectable_root(&self) -> Option<String> {
+        self.preferred(
+            self.genesis_roots()
+                .into_iter()
+                .filter(|h| !self.is_excluded_root(h)),
+        )
+    }
+    /// The whole best path from genesis.
     fn project(&mut self) -> ChainCommit {
-        let previous: BTreeSet<_> = self.canonical.iter().cloned().collect();
-        self.canonical = self
-            .preferred(
-                self.genesis_roots()
-                    .into_iter()
-                    .filter(|h| !self.is_excluded_root(h)),
-            )
+        let path = self
+            .selectable_root()
             .map(|h| self.descent(&h))
             .unwrap_or_default();
-        let next: BTreeSet<_> = self.canonical.iter().cloned().collect();
+        self.replace_canonical(0, path)
+    }
+    /// The best path after work grew at `hash` and nowhere else. That raises
+    /// the weight of `hash` and its ancestors only, so every choice holds up
+    /// to the point where their line leaves the path, and there the winner is
+    /// the block already on it or the one on that line.
+    fn project_increase(&mut self, hash: &str) -> ChainCommit {
+        if !self.routed(hash) || self.is_canonical(hash) {
+            return self.replace_canonical(self.canonical.len(), vec![]);
+        }
+        let mut contender = hash.to_owned();
+        let fork = loop {
+            match self.parent(&contender) {
+                Some(p) if self.is_canonical(p) => {
+                    break self.blocks[p].fact.block_height as usize + 1;
+                }
+                Some(p) => contender = p.to_owned(),
+                None => return self.project(),
+            }
+        };
+        let incumbent = self.canonical.get(fork).cloned();
+        let candidates = incumbent
+            .iter()
+            .chain((!self.is_excluded_root(&contender)).then_some(&contender))
+            .cloned();
+        match self.preferred(candidates) {
+            Some(chosen) if Some(&chosen) != incumbent.as_ref() => {
+                let path = self.descent(&chosen);
+                self.replace_canonical(fork, path)
+            }
+            _ => self.replace_canonical(self.canonical.len(), vec![]),
+        }
+    }
+    /// Swap the best path from height `from` up for `path`.
+    fn replace_canonical(&mut self, from: usize, path: Vec<String>) -> ChainCommit {
+        let previous: BTreeSet<_> = self.canonical.split_off(from).into_iter().collect();
+        let next: BTreeSet<_> = path.iter().cloned().collect();
+        self.canonical.extend(path);
         ChainCommit {
             revision: self.revision,
             tip_hash: self.canonical_tip().into(),
@@ -471,6 +524,26 @@ impl ChainTree {
                 .map(|h| (h.clone(), self.blocks[h].fact.block_height))
                 .collect(),
             canonical_blocks_removed: previous.difference(&next).cloned().collect(),
+        }
+    }
+    fn node_mut(&mut self, hash: &str) -> Option<&mut Node> {
+        self.blocks.get_mut(hash).map(Arc::make_mut)
+    }
+    /// Record a held block's execution, and anchor it and every descendant
+    /// executed before it. Each block is anchored once.
+    fn validate(&mut self, hash: &str) {
+        self.node_mut(hash).unwrap().validated = true;
+        let mut pending = vec![hash.to_owned()];
+        while let Some(hash) = pending.pop() {
+            let node = &self.blocks[&hash];
+            let reached = match node.fact.parent_block_hash.as_deref() {
+                None => true,
+                Some(p) => node.linked && self.anchored(p),
+            };
+            if reached && node.validated && !node.excluded && !node.anchored {
+                self.node_mut(&hash).unwrap().anchored = true;
+                pending.extend(self.children(&hash));
+            }
         }
     }
     fn after_mutation(
@@ -489,6 +562,8 @@ impl ChainTree {
                 canonical_blocks_added: BTreeMap::new(),
                 canonical_blocks_removed: BTreeSet::new(),
             }
+        } else if added_contribution {
+            self.project_increase(hash)
         } else {
             self.project()
         };
@@ -498,7 +573,7 @@ impl ChainTree {
             extends_canonical: added_block
                 && !old_tip.is_empty()
                 && self.parent(hash) == Some(old_tip)
-                && self.canonical.iter().any(|h| h == hash),
+                && self.is_canonical(hash),
             commit: Some(commit),
             weighed,
         }
@@ -542,7 +617,7 @@ impl ChainTree {
             if !self.capacity() {
                 return Err(RestoreError::RevisionExhausted);
             }
-            self.blocks.get_mut(&hash).unwrap().excluded = true;
+            self.node_mut(&hash).unwrap().excluded = true;
             return Ok(Some(self.after_mutation(false, false, &hash, "", vec![])));
         }
         for f in batch.facts() {
@@ -554,10 +629,10 @@ impl ChainTree {
         }
         if let [ChainFact::Validation(f)] = batch.facts() {
             let hash = standard(&f.block_hash).ok_or(RestoreError::CorruptConsensusGraph)?;
-            self.blocks
-                .get_mut(&hash)
-                .ok_or(RestoreError::MissingBlockFact)?
-                .validated = true;
+            if !self.blocks.contains_key(&hash) {
+                return Err(RestoreError::MissingBlockFact);
+            }
+            self.validate(&hash);
             return Ok(None);
         }
         let trusted = trusted(batch)?;
@@ -594,17 +669,18 @@ impl ChainTree {
                     .as_ref()
                     .is_none_or(|p| self.blocks.contains_key(p));
                 let handle = self.direct_work.len();
-                self.direct_work.push(BigUint::default());
+                self.direct_work.push_back(BigUint::default());
                 self.blocks.insert(
                     hash.clone(),
-                    Node {
+                    Arc::new(Node {
                         fact: fact.clone(),
                         snapshot: snapshot.clone(),
                         linked,
                         validated: false,
                         excluded: false,
+                        anchored: false,
                         handle,
-                    },
+                    }),
                 );
                 if let Some(parent) = &fact.parent_block_hash {
                     self.children
@@ -612,9 +688,9 @@ impl ChainTree {
                         .or_default()
                         .insert(hash.clone());
                 }
-                if let Some(children) = self.children.get(&hash) {
-                    for c in children {
-                        let node = self.blocks.get_mut(c).unwrap();
+                if let Some(children) = self.children.get(&hash).cloned() {
+                    for c in &children {
+                        let node = self.node_mut(c).unwrap();
                         node.linked =
                             fact.block_height.checked_add(1) == Some(node.fact.block_height);
                     }
@@ -627,7 +703,7 @@ impl ChainTree {
         }
         if self.grinds.get(&id).is_some_and(|g| g.work >= work) {
             if trusted.validates {
-                self.blocks.get_mut(&hash).unwrap().validated = true;
+                self.validate(&hash);
             }
             return Ok(None);
         }
@@ -652,7 +728,7 @@ impl ChainTree {
             },
         );
         if trusted.validates {
-            self.blocks.get_mut(&hash).unwrap().validated = true;
+            self.validate(&hash);
         }
         let weighed = if added && self.routed(&hash) {
             self.subtree(&hash)
@@ -730,6 +806,11 @@ impl ChainTree {
                 return None;
             }
             let n = self.blocks.get(at)?;
+            // Block 1 of the best path anchors every block built on it.
+            if n.fact.block_height > 1 && self.is_canonical(at) {
+                at = &self.canonical[1];
+                continue;
+            }
             if n.fact.block_height == 1 {
                 return Some(DifficultyAnchor {
                     block_height: 1,
@@ -773,28 +854,7 @@ impl ChainTree {
         })
     }
     fn anchored(&self, hash: &str) -> bool {
-        let mut at = hash;
-        let mut seen = BTreeSet::new();
-        loop {
-            if !seen.insert(at) {
-                return false;
-            }
-            let Some(n) = self.blocks.get(at) else {
-                return false;
-            };
-            if !n.validated || n.excluded {
-                return false;
-            }
-            match n.fact.parent_block_hash.as_deref() {
-                None => return true,
-                Some(p) => {
-                    if !n.linked {
-                        return false;
-                    }
-                    at = p;
-                }
-            }
-        }
+        self.blocks.get(hash).is_some_and(|n| n.anchored)
     }
     pub fn executed_set_produced(&self, state: &str) -> bool {
         let Some(state) = standard(state) else {
@@ -1053,11 +1113,8 @@ impl ChainTree {
             tip
         };
         let start = self
-            .canonical
-            .iter()
-            .take_while(|h| self.anchored(h))
-            .last()
-            .cloned()
+            .executed_prefix()
+            .map(str::to_owned)
             .or_else(|| root(&BTreeSet::new()));
         let Some(start) = start else {
             return String::new();
@@ -1795,24 +1852,33 @@ impl ChainTree {
         }
         let mut next = self.clone();
         let mut weighed = vec![];
+        let (mut added, mut removed) = (BTreeMap::new(), BTreeSet::new());
         for batch in &batches {
             if let Some(result) = next
                 .apply_staged(batch)
                 .map_err(|_| AdmissionError::LocalVerificationFailure)?
             {
                 weighed.extend(result.weighed);
+                let Some(step) = result.commit else {
+                    continue;
+                };
+                for h in step.canonical_blocks_removed {
+                    if added.remove(&h).is_none() {
+                        removed.insert(h);
+                    }
+                }
+                for (h, height) in step.canonical_blocks_added {
+                    if !removed.remove(&h) {
+                        added.insert(h, height);
+                    }
+                }
             }
         }
-        let before: BTreeSet<_> = self.canonical.iter().cloned().collect();
-        let after: BTreeSet<_> = next.canonical.iter().cloned().collect();
         let commit = ChainCommit {
             revision: next.revision,
             tip_hash: next.canonical_tip().into(),
-            canonical_blocks_added: after
-                .difference(&before)
-                .map(|h| (h.clone(), next.blocks[h].fact.block_height))
-                .collect(),
-            canonical_blocks_removed: before.difference(&after).cloned().collect(),
+            canonical_blocks_added: added,
+            canonical_blocks_removed: removed,
         };
         Ok(HeaderPreparation::Prepared(Box::new(PreparedAdmission {
             base: self.clone(),
@@ -1834,10 +1900,10 @@ impl ChainTree {
         if self.revision != b.revision
             || self.reserved != b.reserved
             || self.context != b.context
-            || self.blocks != b.blocks
-            || self.direct_work != b.direct_work
-            || self.grinds != b.grinds
-            || self.canonical != b.canonical
+            || !(self.blocks.ptr_eq(&b.blocks) || self.blocks == b.blocks)
+            || !(self.direct_work.ptr_eq(&b.direct_work) || self.direct_work == b.direct_work)
+            || !(self.grinds.ptr_eq(&b.grinds) || self.grinds == b.grinds)
+            || !(self.canonical.ptr_eq(&b.canonical) || self.canonical == b.canonical)
             || self.served != b.served
             || self.specs.keys().ne(b.specs.keys())
         {
@@ -1883,10 +1949,19 @@ impl ChainTree {
         self.anchored(hash)
     }
     pub fn executed_prefix(&self) -> Option<&str> {
+        // The anchored blocks of the path are its first ones.
+        let count = self
+            .canonical
+            .binary_search_by(|h| {
+                if self.anchored(h) {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                }
+            })
+            .unwrap_or_else(|end| end);
         self.canonical
-            .iter()
-            .take_while(|h| self.anchored(h))
-            .last()
+            .get(count.checked_sub(1)?)
             .map(String::as_str)
     }
     pub fn connect_job(&self, hash: &str, grind: Option<&str>) -> Option<ConnectJob> {
