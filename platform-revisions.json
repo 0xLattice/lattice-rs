@@ -10,7 +10,7 @@
     {
       "directory": "multikey-rs",
       "repository": "0xLattice/multikey-rs",
-      "commit": "9f629d9844788f933ed730fa1e53e0c0fc00cd62"
+      "commit": "f6e1522da34482cc58674c06ca3b0d14c02941ca"
     },
     {
       "directory": "trie-dictionary-rs",
@@ -30,7 +30,7 @@
     {
       "directory": "volume-broker-rs",
       "repository": "0xLattice/volume-broker-rs",
-      "commit": "7939e3d764dd520134812d06421bc0c7d4209d1d"
+      "commit": "0b3d5e0ae844355e28430a18c20a454691fba307"
     },
     {
       "directory": "lattice-rs",
@@ -40,12 +40,12 @@
     {
       "directory": "lattice-sdk-rs",
       "repository": "0xLattice/lattice-sdk-rs",
-      "commit": "c16626b022461c59924c1318a86e6ce36408a189"
+      "commit": "41e268628e854b2d53692d2a6db1b72659151cd3"
     },
     {
       "directory": "lattice-storage-rs",
       "repository": "0xLattice/lattice-storage-rs",
-      "commit": "8ee63ebd84b9629a4d6e24b57527b260e934c30e"
+      "commit": "8e912e1e492ab119ede6ba97a0ebbb7cb4399101"
     },
     {
       "directory": "lattice-miner-gpu",
@@ -55,17 +55,17 @@
     {
       "directory": "lattice-mining-rs",
       "repository": "0xLattice/lattice-mining-rs",
-      "commit": "3ba1c5b2461579c3e05d3f4a0e08c8f815562c38"
+      "commit": "d95e170380c16b88f6b64335e91d1149548d1e81"
     },
     {
       "directory": "lattice-sponsor-rs",
       "repository": "0xLattice/lattice-sponsor-rs",
-      "commit": "f628222b0aaba9883d6395567da534fd20f5cdec"
+      "commit": "dc7a03103973bac44de4037ee698eba48266530f"
     },
     {
       "directory": "lattice-light-client-rs",
       "repository": "0xLattice/lattice-light-client-rs",
-      "commit": "982570b059e819bccaec45f96be318dfb881c569"
+      "commit": "fd89b5db74bb9c6edd4d9629f6d105bcaba3d73b"
     },
     {
       "directory": "uint256-rs",
@@ -75,7 +75,7 @@
     {
       "directory": "lattice-ctl-rs",
       "repository": "0xLattice/lattice-ctl-rs",
-      "commit": "9dc081b30c906c8d429f123f649f847f4c94b96b"
+      "commit": "2a0e9e7df82a2f4620121b175ab5050b238dcbf5"
     },
     {
       "directory": "ivy-rs",
@@ -85,7 +85,7 @@
     {
       "directory": "lattice-node-rs",
       "repository": "0xLattice/lattice-node-rs",
-      "commit": "88043aee5758b373e0e954f6bc20953b176fb3f1"
+      "commit": "3b393e60e27d5307ee33f614d3b4bb551ca72110"
     }
   ]
 }
