@@ -400,3 +400,52 @@ fn genesis_can_mint_premine_without_non_genesis_fee_rule() {
     assert_eq!(result.diff.created[&result.state.0.raw_cid], 1);
     assert!(result.account_growth > 0);
 }
+
+/// An assert (`old == new`) checks a key and writes nothing. Any number share
+/// a key; a write of that key cannot join them, or two could each pass on a
+/// value the other changes.
+#[test]
+fn asserts_share_a_key_and_conflict_with_a_write_of_it() {
+    let state = ResolvedState {
+        general: BTreeMap::from([("a".into(), "open".into()), ("b".into(), "\u{e9}".into())]),
+        ..Default::default()
+    };
+    let action = |key: &str, old: Option<&str>, new: Option<&str>| Action {
+        key: key.into(),
+        old_value: old.map(Into::into),
+        new_value: new.map(Into::into),
+    };
+    let run = |general: Vec<Action>| {
+        let actions = TransitionActions {
+            general,
+            ..Default::default()
+        };
+        execute(&state, &actions, &[]).map(|r| r.state.general)
+    };
+    let assert = action("a", Some("open"), Some("open"));
+    let update = action("a", Some("open"), Some("shut"));
+    let delete = action("a", Some("open"), None);
+    let other = action("b", Some("\u{e9}"), Some("x"));
+    assert_eq!(run(vec![assert.clone(); 3]), Ok(state.general.clone()));
+    let after = run(vec![assert.clone(), other, assert.clone()]).unwrap();
+    assert_eq!((after["a"].as_str(), after["b"].as_str()), ("open", "x"));
+    for write in [&update, &delete] {
+        for actions in [
+            vec![assert.clone(), write.clone()],
+            vec![write.clone(), assert.clone()],
+            vec![write.clone(), write.clone()],
+        ] {
+            assert_eq!(run(actions), Err(TransitionError::Conflict));
+        }
+    }
+    // A wrong or missing value, and an equivalent spelling, which is a write.
+    for actions in [
+        vec![assert, action("a", Some("x"), Some("x"))],
+        vec![action("absent", Some("x"), Some("x"))],
+        vec![action("b", Some("\u{e9}"), Some("e\u{301}")); 2],
+    ] {
+        assert_eq!(run(actions), Err(TransitionError::Conflict));
+    }
+    let commitment = action("child/X", Some("C@P"), Some("C@P"));
+    assert_eq!(commitment.child_commitment(), None);
+}

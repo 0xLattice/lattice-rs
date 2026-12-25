@@ -67,6 +67,7 @@ fn build(
     for (i, b) in bodies.into_iter().enumerate() {
         let tx = Volume::new(Transaction {
             signatures: BTreeMap::new(),
+            byte_string_keys: Default::default(),
             body: Header::new(b).unwrap(),
         })
         .unwrap();

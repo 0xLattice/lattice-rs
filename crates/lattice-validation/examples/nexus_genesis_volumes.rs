@@ -34,6 +34,7 @@ fn main() {
     };
     let tx = Transaction {
         signatures: BTreeMap::new(),
+        byte_string_keys: Default::default(),
         body: Header::new(body).unwrap(),
     };
     let source = BTreeMap::<String, Vec<u8>>::new();

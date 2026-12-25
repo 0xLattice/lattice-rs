@@ -172,12 +172,7 @@ pub fn valid_child_commitments(
     let mut commitments = Vec::new();
     for body in bodies {
         for action in &body.actions {
-            if let (Some(directory), Some(value)) = (
-                action.key.strip_prefix(CHILD_COMMITMENT_KEY_PREFIX),
-                action.new_value.as_deref(),
-            ) {
-                commitments.push((directory, value));
-            }
+            commitments.extend(action.child_commitment());
         }
     }
     if commitments.is_empty() {

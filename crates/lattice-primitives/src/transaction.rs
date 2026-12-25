@@ -190,22 +190,67 @@ pub fn net_balance_deltas(
     Ok(result)
 }
 
-/// Swift stores signatures as a sorted array of key/value entries on the wire.
-/// Decoding rejects collisions after Multikey normalization.
+/// Public key to signature, both in hex. On the wire, a sorted array of
+/// entries; decoding rejects collisions after Multikey normalization.
 #[derive(Debug, Clone)]
 pub struct Transaction {
     pub signatures: BTreeMap<String, String>,
+    /// The keys whose signature is written as a CBOR byte string, not as hex
+    /// text. It decodes and re-encodes as written; validation accepts each key
+    /// type in its one form (`crypto::signs_in_bytes`).
+    pub byte_string_keys: BTreeSet<String>,
     pub body: lattice_cashew::Header<TransactionBody>,
 }
 #[derive(Serialize, Deserialize)]
 struct SignatureEntry {
     key: String,
-    value: String,
+    value: SignatureValue,
 }
-fn normalized_key(key: &str) -> String {
-    lattice_multikey::Multikey::from_hex(key)
-        .map(|key| key.hex_encoded())
-        .unwrap_or_else(|_| key.into())
+enum SignatureValue {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+impl Serialize for SignatureValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        match self {
+            Self::Text(text) => serializer.serialize_str(text),
+            // Only DAG-CBOR round-trips the bytes; elsewhere they are base64.
+            Self::Bytes(bytes) if serializer.is_human_readable() => {
+                serializer.serialize_str(&STANDARD.encode(bytes))
+            }
+            Self::Bytes(bytes) => serializer.serialize_bytes(bytes),
+        }
+    }
+}
+impl<'de> Deserialize<'de> for SignatureValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = SignatureValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a text or byte string")
+            }
+            fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(SignatureValue::Text(text.into()))
+            }
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                Ok(SignatureValue::Bytes(bytes.into()))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+/// The canonical spelling of a key. A text entry under an SLH-DSA key keeps
+/// its key as written: before that key type existed such a key did not parse,
+/// and a transaction decoded then must decode to the same thing now.
+fn normalized_key(key: &str, in_bytes: bool) -> String {
+    match lattice_multikey::Multikey::from_hex(key) {
+        Ok(parsed) if in_bytes || parsed.key_type != lattice_multikey::KeyType::SlhDsaSha2_128s => {
+            parsed.hex_encoded()
+        }
+        _ => key.into(),
+    }
 }
 fn normalized_signature(value: &str) -> String {
     crate::crypto::decode_hex(value)
@@ -213,25 +258,25 @@ fn normalized_signature(value: &str) -> String {
         .unwrap_or_else(|| value.into())
 }
 impl Transaction {
+    /// Each signature takes the form its key type signs in.
     pub fn new(
         signatures: BTreeMap<String, String>,
         body: lattice_cashew::Header<TransactionBody>,
     ) -> Self {
-        let mut normalized = BTreeMap::new();
-        for (key, value) in &signatures {
-            if normalized
-                .insert(normalized_key(key), normalized_signature(value))
-                .is_some()
-            {
-                // Match Swift's nonthrowing constructor: preserve original input
-                // if normalization would discard one of its keys.
-                return Self { signatures, body };
-            }
-        }
-        Self {
-            signatures: normalized,
+        let byte_string_keys = signatures
+            .iter()
+            .filter(|(key, value)| {
+                crate::crypto::signs_in_bytes(key) && crate::crypto::decode_hex(value).is_some()
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let written = Self {
+            signatures,
+            byte_string_keys,
             body,
-        }
+        };
+        // Preserve the original input if normalizing would discard a key.
+        written.normalized().unwrap_or(written)
     }
 }
 impl Serialize for Transaction {
@@ -242,7 +287,15 @@ impl Serialize for Transaction {
             .iter()
             .map(|(key, value)| SignatureEntry {
                 key: key.clone(),
-                value: value.clone(),
+                value: self
+                    .byte_string_keys
+                    .contains(key)
+                    .then(|| crate::crypto::decode_hex(value))
+                    .flatten()
+                    .map_or_else(
+                        || SignatureValue::Text(value.clone()),
+                        SignatureValue::Bytes,
+                    ),
             })
             .collect();
         let mut state = serializer.serialize_struct("Transaction", 2)?;
@@ -260,19 +313,23 @@ impl<'de> Deserialize<'de> for Transaction {
         }
         let wire = Wire::deserialize(deserializer)?;
         let mut signatures = BTreeMap::new();
+        let mut byte_string_keys = BTreeSet::new();
         for entry in wire.signatures {
-            if signatures
-                .insert(
-                    normalized_key(&entry.key),
-                    normalized_signature(&entry.value),
-                )
-                .is_some()
-            {
+            let (value, in_bytes) = match entry.value {
+                SignatureValue::Text(text) => (normalized_signature(&text), false),
+                SignatureValue::Bytes(bytes) => (hex::encode(bytes), true),
+            };
+            let key = normalized_key(&entry.key, in_bytes);
+            if in_bytes {
+                byte_string_keys.insert(key.clone());
+            }
+            if signatures.insert(key, value).is_some() {
                 return Err(serde::de::Error::custom("duplicate signature key"));
             }
         }
         Ok(Self {
             signatures,
+            byte_string_keys,
             body: wire.body,
         })
     }
@@ -280,16 +337,37 @@ impl<'de> Deserialize<'de> for Transaction {
 
 impl Transaction {
     /// Normalize without silently discarding aliases of the same public key.
-    pub fn normalized_signatures(&self) -> Option<BTreeMap<String, String>> {
-        let mut result = BTreeMap::new();
+    pub fn normalized(&self) -> Option<Self> {
+        let mut result = Self {
+            signatures: BTreeMap::new(),
+            byte_string_keys: BTreeSet::new(),
+            body: self.body.clone(),
+        };
         for (key, value) in &self.signatures {
+            let in_bytes = self.byte_string_keys.contains(key);
+            let key = normalized_key(key, in_bytes);
+            if in_bytes {
+                result.byte_string_keys.insert(key.clone());
+            }
             if result
-                .insert(normalized_key(key), normalized_signature(value))
+                .signatures
+                .insert(key, normalized_signature(value))
                 .is_some()
             {
                 return None;
             }
         }
         Some(result)
+    }
+    /// The signatures, normalized, when each is in its key type's one form.
+    pub fn signatures_in_form(&self) -> Option<BTreeMap<String, String>> {
+        let normalized = self.normalized()?;
+        normalized
+            .signatures
+            .keys()
+            .all(|key| {
+                normalized.byte_string_keys.contains(key) == crate::crypto::signs_in_bytes(key)
+            })
+            .then_some(normalized.signatures)
     }
 }

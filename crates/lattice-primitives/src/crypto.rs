@@ -57,8 +57,15 @@ pub fn verify(message: &str, signature: &str, public_key_hex: &str) -> bool {
     let Ok(key) = Multikey::from_hex(public_key_hex) else {
         return false;
     };
-    if key.hex_encoded() != public_key_hex || key.key_type != KeyType::Ed25519 {
+    if key.hex_encoded() != public_key_hex {
         return false;
+    }
+    match key.key_type {
+        KeyType::Ed25519 => {}
+        KeyType::SlhDsaSha2_128s => {
+            return verify_slh_dsa(&signature_payload(message), &sig, &key.key_bytes);
+        }
+        _ => return false,
     }
     let Ok(bytes) = <[u8; 32]>::try_from(key.key_bytes.as_slice()) else {
         return false;
@@ -70,6 +77,23 @@ pub fn verify(message: &str, signature: &str, public_key_hex: &str) -> bool {
         return false;
     };
     key.verify(&signature_payload(message), &signature).is_ok()
+}
+/// FIPS 205 `slh_verify` with an empty context string.
+fn verify_slh_dsa(message: &[u8], signature: &[u8], public_key: &[u8]) -> bool {
+    use slh_dsa::{Sha2_128s, Signature, VerifyingKey};
+    let (Ok(key), Ok(signature)) = (
+        VerifyingKey::<Sha2_128s>::try_from(public_key),
+        Signature::<Sha2_128s>::try_from(signature),
+    ) else {
+        return false;
+    };
+    key.try_verify_with_context(message, &[], &signature)
+        .is_ok()
+}
+/// Whether this key's signatures are carried as a CBOR byte string. Every
+/// other key's are hex text, so one signature has one encoding.
+pub fn signs_in_bytes(public_key_hex: &str) -> bool {
+    Multikey::from_hex(public_key_hex).is_ok_and(|k| k.key_type == KeyType::SlhDsaSha2_128s)
 }
 pub fn create_address(public_key: &str) -> Result<String, lattice_cashew::Error> {
     #[derive(serde::Serialize)]

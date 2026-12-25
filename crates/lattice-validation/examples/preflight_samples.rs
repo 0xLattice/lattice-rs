@@ -52,6 +52,7 @@ fn signed(body: TransactionBody, private: &str, public: &str) -> Transaction {
     Transaction {
         body: Header::new(body).unwrap(),
         signatures: BTreeMap::from([(public.into(), signature)]),
+        byte_string_keys: Default::default(),
     }
 }
 fn funded(owner: &str, balance: u64, nonce: Option<u64>) -> Block {

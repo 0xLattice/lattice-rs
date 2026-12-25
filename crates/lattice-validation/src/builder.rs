@@ -95,10 +95,7 @@ fn committed_children(
 ) -> Result<BTreeMap<String, BlockHeader>, BlockBuilderError> {
     let mut headers: BTreeMap<String, BlockHeader> = BTreeMap::new();
     for action in bodies.iter().flat_map(|b| &b.actions) {
-        let (Some(directory), Some(value)) = (
-            action.key.strip_prefix(CHILD_COMMITMENT_KEY_PREFIX),
-            &action.new_value,
-        ) else {
+        let Some((directory, value)) = action.child_commitment() else {
             continue;
         };
         let parts: Vec<_> = value.split('@').collect();

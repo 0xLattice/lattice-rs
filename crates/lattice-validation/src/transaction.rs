@@ -32,7 +32,7 @@ pub fn validate_transaction(
     {
         return Ok(None);
     }
-    let Some(signatures) = transaction.normalized_signatures() else {
+    let Some(signatures) = transaction.signatures_in_form() else {
         return Ok(None);
     };
     if signatures.is_empty() {

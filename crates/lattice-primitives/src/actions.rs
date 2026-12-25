@@ -27,6 +27,18 @@ impl Action {
     pub fn verify(&self) -> bool {
         !self.key.is_empty() && (self.old_value.is_some() || self.new_value.is_some())
     }
+    /// Names a value the key holds and keeps it: checked like any action, and
+    /// writes nothing.
+    pub fn is_assert(&self) -> bool {
+        self.old_value.is_some() && self.old_value == self.new_value
+    }
+    /// The child directory and value this action commits. A delete or an
+    /// assert commits nothing.
+    pub fn child_commitment(&self) -> Option<(&str, &str)> {
+        let directory = self.key.strip_prefix(crate::CHILD_COMMITMENT_KEY_PREFIX)?;
+        let value = self.new_value.as_deref()?;
+        (!self.is_assert()).then_some((directory, value))
+    }
     pub fn state_delta(&self) -> Option<i64> {
         if !self.verify() {
             return None;

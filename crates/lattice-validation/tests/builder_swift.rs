@@ -50,6 +50,7 @@ fn add_tx(c: &mut Case, b: TransactionBody) {
     c.transactions.push(
         lattice_cashew::cbor::encode(&Transaction {
             signatures: BTreeMap::new(),
+            byte_string_keys: Default::default(),
             body: h,
         })
         .unwrap(),

@@ -141,9 +141,9 @@ fn genesis_transition(
         return Err(Invalid("transaction chain path"));
     }
     if bodies.iter().any(|body| {
-        body.actions.iter().any(|action| {
-            action.new_value.is_some() && action.key.starts_with(CHILD_COMMITMENT_KEY_PREFIX)
-        })
+        body.actions
+            .iter()
+            .any(|action| action.child_commitment().is_some())
     }) {
         content.block.children = content.block.children.resolve(source, None)?;
     }

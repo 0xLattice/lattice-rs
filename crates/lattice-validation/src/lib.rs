@@ -209,12 +209,19 @@ fn execute_state(
         &actions.receipts,
         transaction_bodies,
     )?;
-    let mut seen = BTreeSet::new();
+    // Every action is checked against the entering state, so order is
+    // irrelevant. A key is written once, or asserted any number of times:
+    // each assert still holds after the block.
+    let (mut written, mut asserted) = (BTreeSet::new(), BTreeSet::new());
     for action in &actions.general {
-        if !action.verify()
-            || !seen.insert(&action.key)
-            || previous.general.get(&action.key) != action.old_value.as_ref()
-        {
+        if !action.verify() || previous.general.get(&action.key) != action.old_value.as_ref() {
+            return Err(TransitionError::Conflict);
+        }
+        if action.is_assert() {
+            asserted.insert(&action.key);
+            continue;
+        }
+        if !written.insert(&action.key) {
             return Err(TransitionError::Conflict);
         }
         match &action.new_value {
@@ -225,6 +232,9 @@ fn execute_state(
                 result.general.remove(&action.key);
             }
         }
+    }
+    if !written.is_disjoint(&asserted) {
+        return Err(TransitionError::Conflict);
     }
     let mut seen = BTreeSet::new();
     // A spent deposit retains its identity forever. Insertion after withdrawal

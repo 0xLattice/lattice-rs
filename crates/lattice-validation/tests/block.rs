@@ -123,6 +123,7 @@ fn premine_transition_is_recomputed_and_growth_limit_enforced() {
     };
     let transaction = Volume::new(Transaction {
         signatures: BTreeMap::new(),
+        byte_string_keys: Default::default(),
         body: Header::new(body).unwrap(),
     })
     .unwrap();
@@ -228,6 +229,7 @@ fn genesis_preserves_invalid_vs_unavailable_check_order() {
     };
     let tx = Volume::new(Transaction {
         signatures: BTreeMap::new(),
+        byte_string_keys: Default::default(),
         body: Header::new(body).unwrap(),
     })
     .unwrap();

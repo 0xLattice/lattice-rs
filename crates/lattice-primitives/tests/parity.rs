@@ -184,3 +184,90 @@ fn swift_hex_pair_normalization_preserves_canonical_signature_gate() {
     assert_eq!(tx.signatures[&key], "0100");
     assert!(!crypto::verify(message, "+1-0", &key));
 }
+
+/// Swift's published SLH-DSA-SHA2-128s vectors: addresses, verdicts, and a
+/// signed transaction's exact bytes and CID.
+#[test]
+fn swift_slh_dsa_vectors_verify_and_encode_the_same() {
+    let file: serde_json::Value = serde_json::from_str(include_str!("swift-slh-dsa.json")).unwrap();
+    let mut verdicts = [0, 0];
+    for v in file["vectors"].as_array().unwrap() {
+        let text = |field: &str| v[field].as_str().unwrap();
+        let key = text("publicKey");
+        match text("scheme") {
+            "key" => assert_eq!(crypto::create_address(key).unwrap(), text("address")),
+            "message" => {
+                let valid = v["valid"].as_bool().unwrap();
+                assert_eq!(
+                    crypto::verify(text("message"), text("signature"), key),
+                    valid,
+                    "{}",
+                    text("name")
+                );
+                verdicts[usize::from(valid)] += 1;
+            }
+            "transaction" => {
+                let bytes = hex::decode(text("dagCborHex")).unwrap();
+                let tx: Transaction = lattice_cashew::cbor::decode(&bytes).unwrap();
+                assert_eq!(content_id(&tx).unwrap(), text("cid"));
+                assert_eq!(tx.body.raw_cid, text("transactionBodyCid"));
+                let signatures = tx.signatures_in_form().unwrap();
+                assert!(crypto::verify(text("message"), &signatures[key], key));
+                // Building it from hex takes the byte-string form by itself.
+                let built = Transaction::new(signatures, tx.body.clone());
+                assert_eq!(lattice_cashew::cbor::encode(&built).unwrap(), bytes);
+            }
+            other => panic!("{other}"),
+        }
+    }
+    assert!(verdicts[0] > 0 && verdicts[1] > 0);
+}
+/// One key type, one form: the other form keeps its bytes but is not valid.
+#[test]
+fn a_signature_in_the_other_form_is_kept_and_refused() {
+    use lattice_cashew::cbor::{self, CborValue};
+    let entry = |key: &str, value: CborValue| {
+        CborValue::Map(vec![
+            (CborValue::Text("key".into()), CborValue::Text(key.into())),
+            (CborValue::Text("value".into()), value),
+        ])
+    };
+    let slh = format!("a024{}", "11".repeat(32));
+    let (_, ed) = crypto::generate_key_pair();
+    let body =
+        lattice_cashew::Header::<TransactionBody>::from_cid(content_id(&"body").unwrap()).unwrap();
+    let body = cbor::decode_value(&cbor::encode(&body).unwrap()).unwrap();
+    let decode = |entries: Vec<CborValue>| {
+        let bytes = cbor::encode_value(&CborValue::Map(vec![
+            (CborValue::Text("body".into()), body.clone()),
+            (
+                CborValue::Text("signatures".into()),
+                CborValue::Array(entries),
+            ),
+        ]))
+        .unwrap();
+        let tx: Transaction = cbor::decode(&bytes).unwrap();
+        assert_eq!(cbor::encode(&tx).unwrap(), bytes);
+        tx
+    };
+    let (text, bytes) = (
+        CborValue::Text("abcd".into()),
+        CborValue::Bytes(vec![0xab, 0xcd]),
+    );
+    assert!(decode(vec![entry(&slh, bytes.clone())])
+        .signatures_in_form()
+        .is_some());
+    assert!(decode(vec![entry(&slh, text.clone())])
+        .signatures_in_form()
+        .is_none());
+    assert!(decode(vec![entry(&ed, text.clone())])
+        .signatures_in_form()
+        .is_some());
+    assert!(decode(vec![entry(&ed, bytes)])
+        .signatures_in_form()
+        .is_none());
+    // Written before the key type existed: both spellings stay as they were.
+    let upper = slh.to_uppercase();
+    let old = decode(vec![entry(&upper, text.clone()), entry(&slh, text)]);
+    assert_eq!(old.signatures.len(), 2);
+}

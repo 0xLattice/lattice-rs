@@ -60,6 +60,7 @@ fn transactions(
                 &format!("tx{i}"),
                 Volume::new(Transaction {
                     signatures: sig,
+                    byte_string_keys: Default::default(),
                     body: Header::new(b).unwrap(),
                 })
                 .unwrap(),
@@ -427,6 +428,7 @@ fn cases() -> Vec<Case> {
                 1 => {
                     let mut tx = Transaction {
                         signatures: BTreeMap::from([(PUBLIC.into(), "00".repeat(64))]),
+                        byte_string_keys: Default::default(),
                         body: Header::new(body(0)).unwrap(),
                     };
                     tx.signatures.insert(PUBLIC.into(), "00".repeat(64));
