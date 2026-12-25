@@ -105,6 +105,7 @@ fn classify(
         parent_state: parent,
         now_milliseconds: block.timestamp + 1,
         checks_policies: policies,
+        checks_signatures: true,
     }
     .classify(&source)
     .unwrap()

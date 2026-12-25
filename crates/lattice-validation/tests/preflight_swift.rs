@@ -50,6 +50,7 @@ fn pinned_swift_preflight_dispositions() {
             parent_state: parent.as_ref(),
             now_milliseconds: 0,
             checks_policies: row.checks_policies,
+            checks_signatures: true,
         }
         .classify(&row.entries)
         .unwrap();

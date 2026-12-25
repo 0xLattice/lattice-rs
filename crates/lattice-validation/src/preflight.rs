@@ -54,6 +54,8 @@ pub struct TransactionPreflight<'a> {
     pub parent_state: Option<&'a LatticeStateHeader>,
     pub now_milliseconds: i64,
     pub checks_policies: bool,
+    /// False for a transaction this node already checked them for.
+    pub checks_signatures: bool,
 }
 struct Source<'a, S> {
     source: &'a S,
@@ -110,7 +112,13 @@ impl TransactionPreflight<'_> {
         // Authenticate the supplied immutable snapshot; execution is a separate
         // host graph condition and cannot be inferred from these bytes.
         let tip = authenticated::load(&self.tip.0, source)?;
-        let Some(body) = validate_transaction(self.transaction, source, false)? else {
+        let Some(body) = crate::transaction::validate_transaction_content(
+            self.transaction,
+            source,
+            false,
+            self.checks_signatures,
+        )?
+        else {
             return Ok(Invalid);
         };
         if body.miner_surplus().is_none()

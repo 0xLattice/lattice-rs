@@ -355,6 +355,7 @@ fn main() {
             parent_state: unresolved_parent.as_ref(),
             now_milliseconds: 0,
             checks_policies: checks,
+            checks_signatures: true,
         }
         .classify(&entries)
         .unwrap();

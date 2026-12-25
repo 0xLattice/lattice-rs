@@ -9,6 +9,16 @@ pub fn validate_transaction(
     source: &impl ContentSource,
     genesis: bool,
 ) -> Result<Option<TransactionBody>, lattice_cashew::Error> {
+    validate_transaction_content(transaction, source, genesis, true)
+}
+/// Without `checks_signatures`, a transaction whose signatures were checked
+/// before: they read nothing but its own content, which its CID fixes.
+pub(crate) fn validate_transaction_content(
+    transaction: &Transaction,
+    source: &impl ContentSource,
+    genesis: bool,
+    checks_signatures: bool,
+) -> Result<Option<TransactionBody>, lattice_cashew::Error> {
     let resolved = transaction.body.resolve(source, None)?;
     let body = resolved
         .node
@@ -31,6 +41,9 @@ pub fn validate_transaction(
         || !body.withdrawal_actions_are_valid()
     {
         return Ok(None);
+    }
+    if !checks_signatures {
+        return Ok(Some(body.clone()));
     }
     let Some(signatures) = transaction.signatures_in_form() else {
         return Ok(None);
