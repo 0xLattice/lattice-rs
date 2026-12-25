@@ -30,7 +30,7 @@
     {
       "directory": "volume-broker-rs",
       "repository": "0xLattice/volume-broker-rs",
-      "commit": "0b3d5e0ae844355e28430a18c20a454691fba307"
+      "commit": "32db79853fd0a1026ee083845f816d1582ad72be"
     },
     {
       "directory": "lattice-rs",
@@ -85,7 +85,7 @@
     {
       "directory": "lattice-node-rs",
       "repository": "0xLattice/lattice-node-rs",
-      "commit": "fc52b102c386822ef933bbd51e35fa1f0e75fc76"
+      "commit": "9064cfb9a1d6602ae6d54f5813a2b3679c633a6c"
     }
   ]
 }
