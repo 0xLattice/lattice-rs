@@ -75,7 +75,7 @@
     {
       "directory": "lattice-ctl-rs",
       "repository": "0xLattice/lattice-ctl-rs",
-      "commit": "ca7ed358f6116a737bb4b58e1b673f2571ef10ba"
+      "commit": "96e779e70d0eee7651a52ff39642359945aa289d"
     },
     {
       "directory": "ivy-rs",
@@ -85,7 +85,7 @@
     {
       "directory": "lattice-node-rs",
       "repository": "0xLattice/lattice-node-rs",
-      "commit": "dbf765d6003bbaa2398bbe21a6eb62e0bb944d71"
+      "commit": "da8cbdcb07314987014d2c547edda144495d62ed"
     }
   ]
 }
