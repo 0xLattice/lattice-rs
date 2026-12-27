@@ -2084,6 +2084,7 @@ impl ChainTree {
         &self,
         context: &ChainRuntimeContext,
         hash: &str,
+        after: Option<&str>,
     ) -> Result<RootConnectionTask, AdmissionError> {
         if !self
             .context
@@ -2101,7 +2102,7 @@ impl ChainTree {
             .parent_block_hash
             .as_deref()
             .ok_or(AdmissionError::UnavailableEvidence)?;
-        if node.validated || node.excluded || !self.anchored(parent) {
+        if node.validated || node.excluded || !(self.anchored(parent) || after == Some(parent)) {
             return Err(AdmissionError::StalePreparation);
         }
         let anchor = self
@@ -2122,7 +2123,16 @@ impl ChainTree {
         &self,
         job: &ConnectJob,
     ) -> Result<RootConnectionTask, AdmissionError> {
-        self.root_connection_basis(job.context(), job.block_hash())
+        self.root_connection_basis(job.context(), job.block_hash(), None)
+    }
+    /// The next block of a run: its parent `after` may still be executing.
+    /// Its completion is refused unless `after` was admitted by then.
+    pub fn prepare_root_connection_after(
+        &self,
+        job: &ConnectJob,
+        after: &str,
+    ) -> Result<RootConnectionTask, AdmissionError> {
+        self.root_connection_basis(job.context(), job.block_hash(), Some(after))
     }
     /// Recheck facts on the actor. Tip/revision movement alone does not revoke
     /// content validation: a valid side-fork block still joins the executed set.
@@ -2132,7 +2142,7 @@ impl ChainTree {
         completion: RootConnectionCompletion,
     ) -> Result<Option<RootConnectionExecution>, AdmissionError> {
         let basis = &completion.basis;
-        let current = match self.root_connection_basis(&basis.context, &basis.block) {
+        let current = match self.root_connection_basis(&basis.context, &basis.block, None) {
             Ok(current) => current,
             Err(
                 AdmissionError::StalePreparation
