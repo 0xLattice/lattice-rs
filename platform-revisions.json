@@ -80,12 +80,12 @@
     {
       "directory": "ivy-rs",
       "repository": "0xLattice/ivy-rs",
-      "commit": "284ad813559ea47d00805b71b9b8336308128d00"
+      "commit": "31c3b1184bc2f95f13a217a13e9f69d38e50d527"
     },
     {
       "directory": "lattice-node-rs",
       "repository": "0xLattice/lattice-node-rs",
-      "commit": "26659d5d304c8db5b7055778388181bb08f3eaf1"
+      "commit": "4857ab95ec8c1829e8d9fb9e19379fb38402f279"
     }
   ]
 }
