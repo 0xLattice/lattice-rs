@@ -85,7 +85,7 @@
     {
       "directory": "lattice-node-rs",
       "repository": "0xLattice/lattice-node-rs",
-      "commit": "4857ab95ec8c1829e8d9fb9e19379fb38402f279"
+      "commit": "154e2f340bdde4fc200ef54cc19f457b052b3490"
     }
   ]
 }
