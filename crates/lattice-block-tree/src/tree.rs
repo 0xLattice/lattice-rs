@@ -1120,6 +1120,9 @@ impl ChainTree {
             return String::new();
         };
         let tip = descend(start, &BTreeSet::new());
+        if avoided.is_empty() {
+            return tip;
+        }
         let mut first_avoided = None;
         let mut at = Some(tip.as_str());
         while let Some(h) = at {
