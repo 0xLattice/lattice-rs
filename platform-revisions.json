@@ -55,7 +55,7 @@
     {
       "directory": "lattice-mining-rs",
       "repository": "0xLattice/lattice-mining-rs",
-      "commit": "d95e170380c16b88f6b64335e91d1149548d1e81"
+      "commit": "4d9a25d961ac41f68a724de9dcb4f1dee0549fb6"
     },
     {
       "directory": "lattice-sponsor-rs",
@@ -75,7 +75,7 @@
     {
       "directory": "lattice-ctl-rs",
       "repository": "0xLattice/lattice-ctl-rs",
-      "commit": "d369e67d5abf83eab496f85944a36d24e2b4f68b"
+      "commit": "41a3838ad210ae27a665051e1e24e9953b4a6b92"
     },
     {
       "directory": "ivy-rs",
@@ -85,7 +85,7 @@
     {
       "directory": "lattice-node-rs",
       "repository": "0xLattice/lattice-node-rs",
-      "commit": "6727cca44e5e621fe5a17c0452a3d10b45f59221"
+      "commit": "64d703a4036abf5af446f831bc64488d6bf1b42e"
     }
   ]
 }

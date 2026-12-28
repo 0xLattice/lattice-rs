@@ -38,7 +38,7 @@ The local inventory is explicit in `scripts/platform-check.py`:
 | lattice-node-rs | Durable platform node and RPC |
 | lattice-sponsor-rs | Sponsor accounting and service |
 | lattice-light-client-rs | Sealed-witness account and state dictionary proofs |
-| lattice-ctl-rs | Local operator keys, RPC and signed transactions; host lifecycle pending |
+| lattice-ctl-rs | The `lattice` command: runs and operates a host, mines, signs transactions |
 
 With these directories under one parent, run from lattice-rs:
 
