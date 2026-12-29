@@ -449,3 +449,73 @@ fn asserts_share_a_key_and_conflict_with_a_write_of_it() {
     let commitment = action("child/X", Some("C@P"), Some("C@P"));
     assert_eq!(commitment.child_commitment(), None);
 }
+/// Both roots are what Swift Lattice 61.0.0 makes of the same deposits and actions.
+#[test]
+fn a_block_may_both_withdraw_and_deposit() {
+    use lattice_cashew::{Header, Volume, VolumeMerkleDictionary, volume::serialize_recursive};
+    let mut deposits = VolumeMerkleDictionary::default();
+    for nonce in 1..=5 {
+        let key = DepositKey {
+            demander: "alice".into(),
+            amount_demanded: 7,
+            nonce,
+        };
+        deposits = deposits.inserting(&key.to_string(), 9u64).unwrap();
+    }
+    let receipt = ReceiptKey {
+        directory: "Child".into(),
+        demander: "alice".into(),
+        amount_demanded: 7,
+        nonce: 1,
+    };
+    let receipts = VolumeMerkleDictionary::default()
+        .inserting(&receipt.storage_key(), "bob".to_string())
+        .unwrap();
+    let (mut before, mut parent) = (
+        LatticeState::empty().unwrap(),
+        LatticeState::empty().unwrap(),
+    );
+    before.deposit_state = Volume::new(deposits).unwrap();
+    parent.receipt_state = Volume::new(receipts).unwrap();
+    let (before, parent) = (Volume::new(before).unwrap(), Volume::new(parent).unwrap());
+    assert_eq!(
+        before.raw_cid,
+        "bafyreic6ucklax7g3ypng2pdwwyr2di3dsaxniovy6qgttojbo5evrteom"
+    );
+    let source: BTreeMap<_, _> = [&before, &parent]
+        .into_iter()
+        .flat_map(|state| serialize_recursive(state, &()).unwrap())
+        .flat_map(|volume| volume.entries)
+        .collect();
+    let actions = TransitionActions {
+        withdrawals: vec![WithdrawalAction {
+            withdrawer: "bob".into(),
+            nonce: 1,
+            demander: "alice".into(),
+            amount_demanded: 7,
+            amount_withdrawn: 9,
+        }],
+        deposits: vec![DepositAction {
+            demander: "alice".into(),
+            amount_demanded: 7,
+            nonce: 6,
+            amount_deposited: 9,
+        }],
+        ..Default::default()
+    };
+    // As the block before left it: none of it loaded.
+    let previous = Volume(Header::<LatticeState>::from_cid(&before.raw_cid).unwrap());
+    let executed = AuthenticatedBlockExecution {
+        previous: &previous,
+        parent: &parent,
+        directory: "Child",
+        actions: &actions,
+        transaction_bodies: &[],
+        reward: 0,
+        recipient: None,
+    };
+    assert_eq!(
+        executed.execute(&source).unwrap().state.raw_cid,
+        "bafyreiffrf32knmzhbj4a72hr2gb76vwuwq5wnbh35ju4yfsbmcykl3npm"
+    );
+}
