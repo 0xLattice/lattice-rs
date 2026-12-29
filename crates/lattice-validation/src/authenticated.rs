@@ -49,14 +49,8 @@ pub(crate) fn targeted<V: Clone + Serialize + DeserializeOwned>(
     if keys.is_empty() {
         return Ok((None, BTreeMap::new()));
     }
-    let mut tree = load(&header.0, source)?;
-    let mut values = BTreeMap::new();
-    for key in keys {
-        tree = tree.resolve_key(key, source)?;
-        if let Some(value) = tree.get(key)? {
-            values.insert(key.clone(), value.clone());
-        }
-    }
+    let tree = load(&header.0, source)?;
+    let (tree, values) = tree.resolve_keys(keys.iter().map(String::as_str), source)?;
     Ok((Some(tree), values))
 }
 fn update<V: Clone + Serialize + DeserializeOwned + PartialEq>(
@@ -88,9 +82,8 @@ fn update<V: Clone + Serialize + DeserializeOwned + PartialEq>(
     }
     let tree =
         tree.ok_or_else(|| lattice_cashew::Error::MissingContent(header.0.raw_cid.clone()))?;
-    let witness = tree.prove_transforms(&operations, source)?;
-    let old = Volume::new(witness.clone())?;
-    let new = Volume::new(witness.transform(&operations)?)?;
+    let (witness, after) = tree.prove_and_transform(&operations, source)?;
+    let (old, new) = (Volume::new(witness)?, Volume::new(after)?);
     let diff = diff_state_dictionary(&old, &new)?;
     Ok((new, diff))
 }
