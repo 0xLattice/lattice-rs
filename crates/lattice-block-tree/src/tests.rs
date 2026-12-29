@@ -652,3 +652,127 @@ fn indexed_live_grafts_and_recovery_match_adjacency() {
         }
     }
 }
+
+/// Whatever the order of arrival, a child block weighs its own work and that of
+/// the parent chain's blocks since each one that carries it.
+#[test]
+fn a_child_takes_over_its_parents_work_as_both_chains_grow() {
+    use num_bigint::BigUint;
+    let value = |w: lattice_pow::WorkSum| BigUint::parse_bytes(w.to_hex().as_bytes(), 16).unwrap();
+    for seed in 1..40u64 {
+        let mut state = seed;
+        let mut random = |below: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % below
+        };
+        let mut parents: Vec<(BlockImportBatch, u64)> = vec![];
+        let mut carried = BTreeMap::new();
+        for n in 0..30 {
+            let above = (n > 0).then(|| n - 1 - random(n.min(3)));
+            let height = above.map_or(0, |p: usize| parents[p].1 + 1);
+            let name = format!("p{n}");
+            let above = above.map(|p| format!("p{p}"));
+            let work = 1 + random(50) as u64;
+            let mut facts = batch(&name, above.as_deref(), height, work, false)
+                .facts()
+                .to_vec();
+            if let ChainFact::Block(b) = &mut facts[0] {
+                b.prev_state_cid = cid("parent-state");
+                if random(3) == 0 {
+                    let child = cid(&format!("c{}", random(6)));
+                    b.child_commitments = Some(BTreeMap::from([("Alpha".into(), child.clone())]));
+                    carried.insert(cid(&name), child);
+                }
+            }
+            parents.push((BlockImportBatch::from_verified_import(facts), height));
+        }
+        let mut arrivals: Vec<_> = parents[1..]
+            .iter()
+            .map(|(b, _)| (true, b.clone()))
+            .collect();
+        for (n, (first, _)) in parents.iter().enumerate().skip(1) {
+            // A block found again, with more work.
+            let mut facts = first.facts().to_vec();
+            if let ChainFact::Work(w) = &mut facts[1] {
+                w.contribution = VerifiedWorkContribution::from_verified_import(
+                    cid(&format!("again/{n}")),
+                    UInt256(std::array::from_fn(|at| {
+                        (at == 31) as u8 * (1 + random(9)) as u8
+                    })),
+                );
+            }
+            if random(4) == 0 {
+                arrivals.push((true, BlockImportBatch::from_verified_import(facts)));
+            }
+        }
+        for n in 1..6 {
+            let above = format!("c{}", n - 1);
+            arrivals.push((false, batch(&format!("c{n}"), Some(&above), n, 1, false)));
+        }
+        let mut parent = ChainTree::restore(&[parents[0].0.clone()], 0, context("p0")).unwrap();
+        parent.serve_runs("Alpha");
+        let path = vec!["Nexus".into(), "Alpha".into()];
+        let mut child = ChainTree::restore_with_parent(
+            &[batch("c0", None, 0, 1, false)],
+            0,
+            ChainRuntimeContext::new(path, None).unwrap(),
+            Some(&parent),
+            vec![],
+        )
+        .unwrap();
+        while !arrivals.is_empty() {
+            for _ in 0..=random(3) {
+                if arrivals.is_empty() {
+                    break;
+                }
+                let (to_parent, facts) = arrivals.swap_remove(random(arrivals.len()));
+                let tree = if to_parent { &mut parent } else { &mut child };
+                tree.replay(&facts).unwrap();
+            }
+            let held = child.weighed().clone();
+            child
+                .apply_parent_run(&parent, "Alpha", Some(parent.weighed()), &held)
+                .unwrap();
+            parent.runs_taken();
+            child.runs_taken();
+
+            let mut expected = BTreeMap::<String, BigUint>::new();
+            for n in 0..30 {
+                let hash = cid(&format!("p{n}"));
+                let Some(mut meta) = parent.consensus_block(&hash) else {
+                    continue;
+                };
+                if parent.subtree_work(&hash).is_none() || carried.contains_key(&hash) {
+                    continue; // Not on the chain yet, or a carrier: its own work is not the child's.
+                }
+                let work = value(meta.work);
+                while let Some(above) = meta.parent_block_hash {
+                    if let Some(child) = carried.get(&above) {
+                        *expected.entry(child.clone()).or_default() += &work;
+                        break;
+                    }
+                    meta = parent.consensus_block(&above).unwrap();
+                }
+            }
+            for n in 0..6 {
+                let hash = cid(&format!("c{n}"));
+                if let Some(meta) = child.consensus_block(&hash) {
+                    let taken = expected.remove(&hash).unwrap_or_default();
+                    assert_eq!(value(meta.work), taken + 1u32, "seed {seed}: c{n}");
+                }
+            }
+        }
+        for (n, (_, height)) in parents.iter().enumerate() {
+            let hash = cid(&format!("p{n}"));
+            let mut at = Some(hash.clone());
+            while let Some(meta) = at.and_then(|h| parent.consensus_block(&h)) {
+                let found = parent.ancestor_at(&hash, meta.block_height);
+                assert_eq!(found, Some(meta.block_hash.as_str()));
+                at = meta.parent_block_hash;
+            }
+            assert_eq!(parent.ancestor_at(&hash, height + 1), None);
+        }
+    }
+}

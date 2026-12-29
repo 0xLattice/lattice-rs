@@ -89,12 +89,25 @@ struct Node {
     /// Executed from genesis: this block and every ancestor. Never retracted.
     anchored: bool,
     handle: usize,
+    /// The IDs of the grinds that weigh here.
+    grinds: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Grind {
     block: String,
     work: BigUint,
     attributed: bool,
+}
+/// What a chain keeps of one child directory it serves. A run is the work of the
+/// blocks that carry nothing into the directory since one that did, its carrier.
+/// All of it follows from the graph.
+#[derive(Debug, Clone, Default)]
+struct Runs {
+    /// Each block's nearest carrier: itself, or its parent's. By handle.
+    carriers: OrdMap<usize, Arc<str>>,
+    work: OrdMap<Arc<str>, BigUint>,
+    /// The carriers of a child block.
+    committers: OrdMap<String, BTreeSet<Arc<str>>>,
 }
 /// One source of truth for held facts, work locations and execution state.
 /// Weights are exact arbitrary-precision values; exclusion affects selection only.
@@ -112,7 +125,9 @@ pub struct ChainTree {
     revision: u64,
     reserved: u64,
     replaying: bool,
-    served: BTreeSet<String>,
+    served: BTreeMap<String, Runs>,
+    /// The blocks whose work grew since the child chains last took it over.
+    weighed: BTreeSet<String>,
     specs: BTreeMap<String, lattice_primitives::ChainSpec>,
 }
 #[derive(Clone)]
@@ -255,7 +270,8 @@ impl ChainTree {
             revision: 0,
             reserved: 0,
             replaying: false,
-            served: BTreeSet::new(),
+            served: BTreeMap::new(),
+            weighed: BTreeSet::new(),
             specs: BTreeMap::new(),
         }
     }
@@ -459,6 +475,23 @@ impl ChainTree {
             path.push(next);
         }
         path
+    }
+    /// The block at `height` on the line that ends at `hash`.
+    pub fn ancestor_at(&self, hash: &str, height: u64) -> Option<&str> {
+        let mut at = self.blocks.get_key_value(hash)?.0.as_str();
+        loop {
+            let held = self.height(at)?;
+            if held <= height {
+                return (held == height).then_some(at);
+            }
+            if self.is_canonical(at) {
+                return self
+                    .canonical
+                    .get(usize::try_from(height).ok()?)
+                    .map(String::as_str);
+            }
+            at = self.parent(at)?;
+        }
     }
     pub fn is_canonical(&self, hash: &str) -> bool {
         self.height(hash)
@@ -680,6 +713,7 @@ impl ChainTree {
                         excluded: false,
                         anchored: false,
                         handle,
+                        grinds: vec![],
                     }),
                 );
                 if let Some(parent) = &fact.parent_block_hash {
@@ -715,9 +749,13 @@ impl ChainTree {
             .get(&id)
             .map(|g| g.work.clone())
             .unwrap_or_default();
-        self.direct_work[self.blocks[&hash].handle] += &work - &old;
+        let grown = &work - &old;
+        self.direct_work[self.blocks[&hash].handle] += &grown;
         if !self.replaying {
             self.route_component(&hash);
+        }
+        if !self.grinds.contains_key(&id) {
+            self.node_mut(&hash).unwrap().grinds.push(id.clone());
         }
         self.grinds.insert(
             id,
@@ -735,6 +773,13 @@ impl ChainTree {
         } else {
             vec![hash.clone()]
         };
+        if added {
+            let directories: Vec<_> = self.served.keys().cloned().collect();
+            self.settle_runs(&weighed, &directories);
+        } else {
+            self.credit_runs(&hash, &grown);
+        }
+        self.weighed.extend(weighed.iter().cloned());
         Ok(Some(
             self.after_mutation(added, true, &hash, &old_tip, weighed),
         ))
@@ -784,6 +829,7 @@ impl ChainTree {
         tree.replaying = false;
         tree.rebuild_weights();
         tree.project();
+        tree.weighed.clear();
         tree.revision = tree.revision.max(revision_floor);
         Ok(tree)
     }
@@ -828,17 +874,16 @@ impl ChainTree {
         let n = self.blocks.get(hash)?;
         let mut work_contributions = BTreeMap::new();
         let mut attributed_runs = BTreeSet::new();
-        for (id, g) in &self.grinds {
-            if g.block == hash {
-                if g.attributed {
-                    attributed_runs.insert(id.clone());
-                }
-                if let Some(work) = fixed(&g.work) {
-                    work_contributions.insert(
-                        id.clone(),
-                        VerifiedWorkContribution::from_verified_import(id.clone(), UInt256(work)),
-                    );
-                }
+        for id in &n.grinds {
+            let g = &self.grinds[id];
+            if g.attributed {
+                attributed_runs.insert(id.clone());
+            }
+            if let Some(work) = fixed(&g.work) {
+                work_contributions.insert(
+                    id.clone(),
+                    VerifiedWorkContribution::from_verified_import(id.clone(), UInt256(work)),
+                );
             }
         }
         Some(BlockMeta {
@@ -919,84 +964,95 @@ impl AttributedRunIdentity {
     }
 }
 impl ChainTree {
+    /// Keep the runs of a child directory, from every block held on.
     pub fn serve_runs(&mut self, directory: impl Into<String>) {
-        self.served.insert(directory.into());
+        let directory = directory.into();
+        if self.served.contains_key(&directory) {
+            return;
+        }
+        self.served.insert(directory.clone(), Runs::default());
+        for root in self.genesis_roots() {
+            let blocks = self.subtree(&root);
+            self.settle_runs(&blocks, std::slice::from_ref(&directory));
+        }
+    }
+    /// Join blocks newly on the chain to their runs, parents before children.
+    fn settle_runs(&mut self, blocks: &[String], directories: &[String]) {
+        for directory in directories {
+            let runs = self.served.get_mut(directory).unwrap();
+            for hash in blocks {
+                let node = &self.blocks[hash];
+                if !self.weights.contains(node.handle) {
+                    continue;
+                }
+                let child = node
+                    .fact
+                    .child_commitments
+                    .as_ref()
+                    .and_then(|m| m.get(directory));
+                let carrier = match (child, &node.fact.parent_block_hash) {
+                    (Some(child), _) => {
+                        let carrier: Arc<str> = hash.as_str().into();
+                        runs.committers
+                            .entry(child.clone())
+                            .or_default()
+                            .insert(carrier.clone());
+                        Some(carrier)
+                    }
+                    (None, Some(parent)) => runs.carriers.get(&self.blocks[parent].handle).cloned(),
+                    (None, None) => None,
+                };
+                if let Some(carrier) = carrier {
+                    *runs.work.entry(carrier.clone()).or_default() +=
+                        &self.direct_work[node.handle];
+                    runs.carriers.insert(node.handle, carrier);
+                }
+            }
+        }
+    }
+    fn credit_runs(&mut self, hash: &str, grown: &BigUint) {
+        let handle = self.blocks[hash].handle;
+        for runs in self.served.values_mut() {
+            if let Some(carrier) = runs.carriers.get(&handle) {
+                runs.work[carrier] += grown;
+            }
+        }
+    }
+    /// What a child chain has yet to take over, until `runs_taken`.
+    pub fn weighed(&self) -> &BTreeSet<String> {
+        &self.weighed
+    }
+    pub fn runs_taken(&mut self) {
+        self.weighed.clear();
     }
     pub fn nearest_carrier(&self, hash: &str, directory: &str) -> Option<String> {
-        if !self.served.contains(directory) || !self.routed(hash) {
-            return None;
-        }
-        let mut at = Some(hash);
-        while let Some(h) = at {
-            let n = self.blocks.get(h)?;
-            if n.fact
-                .child_commitments
-                .as_ref()
-                .is_some_and(|m| m.contains_key(directory))
-            {
-                return Some(h.into());
-            }
-            at = n.fact.parent_block_hash.as_deref();
-        }
-        None
+        let handle = self.blocks.get(hash)?.handle;
+        let carrier = self.served.get(directory)?.carriers.get(&handle)?;
+        Some(carrier.to_string())
     }
     pub fn committers(&self, child: &str, directory: &str) -> Vec<String> {
-        let Some(child) = standard(child) else {
-            return vec![];
-        };
-        if !self.served.contains(directory) {
-            return vec![];
-        }
-        self.blocks
-            .iter()
-            .filter(|(h, n)| {
-                self.routed(h)
-                    && n.fact
-                        .child_commitments
-                        .as_ref()
-                        .and_then(|m| m.get(directory))
-                        == Some(&child)
-            })
-            .map(|(h, _)| h.clone())
-            .collect()
+        standard(child)
+            .and_then(|child| self.served.get(directory)?.committers.get(&child))
+            .map(|carriers| carriers.iter().map(|c| c.to_string()).collect())
+            .unwrap_or_default()
     }
     pub fn recorded_child_commitments(&self, hash: &str) -> Option<BTreeMap<String, String>> {
         self.blocks
             .get(&standard(hash)?)
             .map(|n| n.fact.child_commitments.clone().unwrap_or_default())
     }
-    pub fn grind_work(&self, hash: &str) -> Option<WorkSum> {
-        self.blocks.get(hash)?;
-        Some(exact(
-            &self
-                .grinds
-                .values()
-                .filter(|g| g.block == hash && !g.attributed)
-                .map(|g| g.work.clone())
-                .sum(),
-        ))
+    /// The work of a block's own grinds, without what its parent chain adds.
+    fn grind_work(&self, hash: &str) -> BigUint {
+        self.blocks[hash]
+            .grinds
+            .iter()
+            .map(|id| &self.grinds[id])
+            .filter(|g| !g.attributed)
+            .map(|g| &g.work)
+            .sum()
     }
-    pub fn run_work(&self, committer: &str, directory: &str) -> Option<WorkSum> {
-        if !self.served.contains(directory)
-            || !self.routed(committer)
-            || self.blocks[committer]
-                .fact
-                .child_commitments
-                .as_ref()
-                .and_then(|m| m.get(directory))
-                .is_none()
-        {
-            return None;
-        }
-        Some(exact(
-            &self
-                .blocks
-                .iter()
-                .filter(|(h, _)| self.nearest_carrier(h, directory).as_deref() == Some(committer))
-                .map(|(_, n)| self.direct_work[n.handle].clone())
-                .sum(),
-        ))
-    }
+    /// Take over the runs of the parent chain: all of them, or those that the
+    /// blocks weighed there since (`parent_blocks`) and here (`held`) may move.
     pub fn apply_parent_run(
         &mut self,
         parent: &Self,
@@ -1004,55 +1060,36 @@ impl ChainTree {
         parent_blocks: Option<&BTreeSet<String>>,
         held: &BTreeSet<String>,
     ) -> Result<(Vec<String>, Option<ChainCommit>), RestoreError> {
-        if !parent.served.contains(directory) {
+        let Some(runs) = parent.served.get(directory) else {
             return Ok((vec![], None));
-        }
-        let mut scope: BTreeSet<String> = parent
-            .blocks
-            .iter()
-            .filter(|(h, n)| {
-                parent.routed(h)
-                    && n.fact
-                        .child_commitments
-                        .as_ref()
-                        .is_some_and(|m| m.contains_key(directory))
-            })
-            .map(|(h, _)| h.clone())
-            .collect();
-        if let Some(changed) = parent_blocks {
-            let mut candidates: BTreeSet<_> = changed
+        };
+        let scope: BTreeSet<Arc<str>> = match parent_blocks {
+            None => runs.work.keys().cloned().collect(),
+            Some(blocks) => blocks
                 .iter()
-                .filter_map(|h| parent.nearest_carrier(h, directory))
-                .collect();
-            for h in held {
-                candidates.extend(parent.committers(h, directory));
-            }
-            scope = scope.intersection(&candidates).cloned().collect();
-        }
+                .filter_map(|h| runs.carriers.get(&parent.blocks.get(h)?.handle))
+                .chain(held.iter().filter_map(|h| runs.committers.get(h)).flatten())
+                .cloned()
+                .collect(),
+        };
         let mut raised = vec![];
         for committer in scope {
-            let p = &parent.blocks[&committer];
-            let child = p
-                .fact
-                .child_commitments
-                .as_ref()
-                .unwrap()
-                .get(directory)
-                .unwrap();
+            let p = &parent.blocks[&*committer];
+            let child = &p.fact.child_commitments.as_ref().unwrap()[directory];
             let Some(n) = self.blocks.get(child) else {
                 continue;
             };
             if n.snapshot.parent_state_cid != p.snapshot.prev_state_cid {
                 continue;
             }
-            let run = parent.run_work(&committer, directory).unwrap();
-            let grind = parent.grind_work(&committer).unwrap();
-            let Some(value) = run.checked_sub(&grind) else {
+            let run = &runs.work[&committer];
+            let grind = parent.grind_work(&committer);
+            if *run < grind {
                 continue;
-            };
-            let work = BigUint::parse_bytes(value.to_hex().as_bytes(), 16).unwrap();
+            }
+            let work = run - grind;
             let id = AttributedRunIdentity {
-                carrier_block_hash: committer,
+                carrier_block_hash: committer.to_string(),
                 directory: directory.into(),
             }
             .contribution_id()
@@ -1071,9 +1108,14 @@ impl ChainTree {
             if !self.capacity() {
                 return Err(RestoreError::RevisionExhausted);
             }
-            self.direct_work[self.blocks[child].handle] += &work - &old;
-            self.weights
-                .changed(self.blocks[child].handle, &self.direct_work);
+            let grown = &work - &old;
+            let handle = n.handle;
+            self.direct_work[handle] += &grown;
+            self.weights.changed(handle, &self.direct_work);
+            self.credit_runs(child, &grown);
+            if !self.grinds.contains_key(&id) {
+                self.node_mut(child).unwrap().grinds.push(id.clone());
+            }
             self.grinds.insert(
                 id,
                 Grind {
@@ -1085,10 +1127,14 @@ impl ChainTree {
             self.revision += 1;
             raised.push(child.clone());
         }
+        self.weighed.extend(raised.iter().cloned());
         let commit = if raised.is_empty() || self.replaying {
             None
         } else {
-            let commit = self.project();
+            let commit = match &raised[..] {
+                [hash] => self.project_increase(hash),
+                _ => self.project(),
+            };
             commit.canonical_changed().then_some(commit)
         };
         Ok((raised, commit))
@@ -1153,9 +1199,12 @@ impl ChainTree {
     }
     pub fn strongest_grind(&self, hash: &str) -> Option<VerifiedWorkContribution> {
         let (id, g) = self
+            .blocks
+            .get(hash)?
             .grinds
             .iter()
-            .filter(|(_, g)| g.block == hash && !g.attributed)
+            .map(|id| (id, &self.grinds[id]))
+            .filter(|(_, g)| !g.attributed)
             .max_by(|(a, x), (b, y)| x.work.cmp(&y.work).then_with(|| b.cmp(a)))?;
         Some(VerifiedWorkContribution::from_verified_import(
             id.clone(),
@@ -1266,6 +1315,7 @@ impl ChainTree {
             )?;
             tree.replaying = false;
             tree.project();
+            tree.weighed.clear();
         }
         tree.revision = tree.revision.max(revision_floor);
         for spec in specs {
@@ -1911,7 +1961,7 @@ impl ChainTree {
             || !(self.direct_work.ptr_eq(&b.direct_work) || self.direct_work == b.direct_work)
             || !(self.grinds.ptr_eq(&b.grinds) || self.grinds == b.grinds)
             || !(self.canonical.ptr_eq(&b.canonical) || self.canonical == b.canonical)
-            || self.served != b.served
+            || self.served.keys().ne(b.served.keys())
             || self.specs.keys().ne(b.specs.keys())
         {
             return Err(AdmissionError::StalePreparation);
