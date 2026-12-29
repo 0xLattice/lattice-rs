@@ -1188,6 +1188,10 @@ impl ChainTree {
             if !seen.insert(at) {
                 return None;
             }
+            // The canonical chain names its genesis: no walk to it.
+            if self.is_canonical(at) {
+                at = self.canonical.front()?;
+            }
             let n = self.blocks.get(at)?;
             match n.fact.parent_block_hash.as_deref() {
                 None => return Some(&n.snapshot.spec_cid),
