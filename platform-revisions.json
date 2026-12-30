@@ -40,7 +40,7 @@
     {
       "directory": "lattice-sdk-rs",
       "repository": "0xLattice/lattice-sdk-rs",
-      "commit": "f4a17157a9d2994f4f781a461ede4a80c43fa003"
+      "commit": "54d39618ad64d3d5810cfb36ad6ee0650da42381"
     },
     {
       "directory": "lattice-storage-rs",
