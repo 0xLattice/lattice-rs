@@ -106,7 +106,7 @@ fn collect_trie<V>(
     if let Some(node) = &header.0.node {
         increment(counts, &header.0.raw_cid)?;
         for child in &node.children {
-            collect_trie(&child.value, counts)?;
+            lattice_cashew::deep(|| collect_trie(&child.value, counts))?;
         }
     }
     Ok(())
@@ -130,7 +130,7 @@ fn diff_children<V>(
                 increment(&mut diff.created, &new.raw_cid)?;
             }
             if let (Some(old), Some(new)) = (&old.node, &new.node) {
-                diff_children(&old.children, &new.children, diff)?;
+                lattice_cashew::deep(|| diff_children(&old.children, &new.children, diff))?;
             }
         } else {
             collect_trie(&entry.value, &mut diff.replaced)?;
